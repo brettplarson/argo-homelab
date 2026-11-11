@@ -21,7 +21,7 @@ spec:
       helm:
         values: |
           image:
-            tag: 26.9.0
+            tag: 26.11.0
           strategy:
             type: Recreate
           files:
