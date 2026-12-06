@@ -1,0 +1,187 @@
+
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kitchenowl
+spec:
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kitcheowl
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    managedNamespaceMetadata:
+    automated:
+      prune: true
+      selfHeal: true
+      enabled: true
+  project: default
+  sources:
+    - repoURL: oci://oci.trueforge.org/truecharts/kitchenowl
+      targetRevision: 16.1.0
+      helm:
+        values: |
+          # yaml-language-server: $schema=./values.schema.json
+          image:
+            repository: docker.io/tombursch/kitchenowl-web
+            pullPolicy: IfNotPresent
+            tag: v0.8.1@sha256:a2093eb32dfe501d6d9ce068ee5645654b806772a76138ab51b20c213bddf63a
+          backendImage:
+            repository: docker.io/tombursch/kitchenowl
+            pullPolicy: IfNotPresent
+            tag: v0.9.1@sha256:e7526a4df44c779dfd70da6e46d9ec77b2d934fbafd1e7ebbcab75e4d49d8ac1
+
+          kitchenowl:
+            # Must be changed. JWT signing secret, any long random string (50+ chars recommended).
+            jwtSecretKey: "PLACEHOLDERJWTSECRETKEYCHANGEMEPLACEHOLDERJWTSECRETKEY"
+          service:
+            main:
+              enabled: true
+              # Target frontend pod
+              targetSelector: frontend
+              ports:
+                main:
+                  enabled: true
+                  # Target frontend container
+                  targetSelector: frontend
+                  protocol: http
+                  targetPort: 80
+                  port: 10246
+            backend:
+              enabled: true
+              # Target main(backend) pod
+              targetSelector: main
+              ports:
+                backend:
+                  enabled: true
+                  # Target main(backend) container
+                  targetSelector: main
+                  protocol: http
+                  targetPort: 5000
+                  port: 10247
+
+          persistence:
+            data:
+              enabled: true
+              targetSelector:
+                main:
+                  main:
+                    mountPath: /data
+            # nginx renders its config from templates into conf.d on startup
+            nginx-conf:
+              enabled: true
+              type: emptyDir
+              targetSelector:
+                frontend:
+                  frontend:
+                    mountPath: /etc/nginx/conf.d
+
+          workload:
+            main:
+              enabled: true
+              primary: true
+              type: Deployment
+              podSpec:
+                containers:
+                  main:
+                    # Backend
+                    enabled: true
+                    primary: true
+                    imageSelector: backendImage
+                    env:
+                      FRONT_URL: ""
+                      OIDC_ISSUER: ""
+                      OIDC_CLIENT_ID: ""
+                      OIDC_CLIENT_SECRET:
+                        secretKeyRef:
+                          name: env-secrets
+                          key: OIDC_CLIENT_SECRET
+                      APPLE_CLIENT_ID: ""
+                      APPLE_CLIENT_SECRET:
+                        secretKeyRef:
+                          name: env-secrets
+                          key: APPLE_CLIENT_SECRET
+                      GOOGLE_CLIENT_ID: ""
+                      GOOGLE_CLIENT_SECRET:
+                        secretKeyRef:
+                          name: env-secrets
+                          key: GOOGLE_CLIENT_SECRET
+                      JWT_SECRET_KEY:
+                        secretKeyRef:
+                          name: kitchenowl-secrets
+                          key: JWT_SECRET_KEY
+                      STORAGE_PATH: "{{ .Values.persistence.data.targetSelector.main.main.mountPath }}"
+                      DB_DRIVER: "postgresql"
+                      DB_HOST:
+                        secretKeyRef:
+                          expandObjectName: false
+                          name: '{{ printf "%s-%s" .Release.Name "postgresqlcreds" }}'
+                          key: plainhost
+                      DB_NAME: "{{ .Values.dependencies.postgresql.depconfig.postgresqlDatabase }}"
+                      DB_USER: "{{ .Values.dependencies.postgresql.depconfig.postgresqlUsername }}"
+                      DB_PASSWORD:
+                        secretKeyRef:
+                          expandObjectName: false
+                          name: '{{ printf "%s-%s" .Release.Name "postgresqlcreds" }}'
+                          key: postgresql-password
+                    probes:
+                      liveness:
+                        enabled: true
+                        type: exec
+                        port: "{{ .Values.service.backend.ports.backend.targetPort }}"
+                        command:
+                          - uwsgi_curl
+                          - localhost:5000
+                          - /api/health/8M4F88S8ooi4sMbLBfkkV7ctWwgibW6V
+                      readiness:
+                        enabled: true
+                        type: exec
+                        port: "{{ .Values.service.backend.ports.backend.targetPort }}"
+                        command:
+                          - uwsgi_curl
+                          - localhost:5000
+                          - /api/health/8M4F88S8ooi4sMbLBfkkV7ctWwgibW6V
+                      startup:
+                        enabled: true
+                        type: tcp
+                        port: "{{ .Values.service.backend.ports.backend.targetPort }}"
+            frontend:
+              enabled: true
+              type: Deployment
+              strategy: RollingUpdate
+              replicas: 1
+              podSpec:
+                containers:
+                  frontend:
+                    enabled: true
+                    primary: true
+                    env:
+                      BACK_URL: '{{ printf "%s-backend:%v" (include "tc.v1.common.lib.chart.names.fullname" $) .Values.service.backend.ports.backend.port }}'
+                    probes:
+                      liveness:
+                        type: http
+                        path: /
+                        port: "{{ .Values.service.main.ports.main.targetPort }}"
+                      readiness:
+                        type: http
+                        path: /
+                        port: "{{ .Values.service.main.ports.main.targetPort }}"
+                      startup:
+                        type: tcp
+                        port: "{{ .Values.service.main.ports.main.targetPort }}"
+          # Enabled postgres
+          dependencies:
+            postgresql:
+              enabled: true
+              depconfig:
+                postgresqlUsername: kitchenowl
+                postgresqlDatabase: kitchenowl
+          secret:
+            env-secrets:
+              enabled: true
+              data:
+                OIDC_CLIENT_SECRET: ""
+                APPLE_CLIENT_SECRET: ""
+                GOOGLE_CLIENT_SECRET: ""
+      chart: couchdb
+
