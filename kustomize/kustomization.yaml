@@ -8,4 +8,4 @@ resources:
   - couchdb-ingress.yaml
   - couchdb-secret.json
   - longhorn-ingress.yaml
-  - netbox-ingress.yaml
+  #- netbox-ingress.yaml
